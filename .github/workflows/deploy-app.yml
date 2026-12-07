@@ -1,32 +1,45 @@
-# Deploy otomatis ke VM APLIKASI memakai SELF-HOSTED RUNNER.
+# Deploy otomatis ke VM aplikasi menggunakan SELF-HOSTED RUNNER.
 #
-# Runner dipasang DI VM APLIKASI sendiri → build & jalan di mesin yang sama,
-# jadi TIDAK perlu GHCR, TIDAK perlu docker login, TIDAK perlu repo secret
-# (certs/.env/flows sudah ada di mesin itu).
+# Alur:
+# Push ke main
+#   -> Checkout
+#   -> Preflight file rahasia
+#   -> Validasi flow & struktur repository
+#   -> Sinkronisasi kode ke DEPLOY_DIR
+#   -> Salin certificate dan flow dari SECRETS_DIR
+#   -> Build Docker image
+#   -> npm install jika package.json berubah
+#   -> Jalankan / update container
+#   -> Verifikasi Node-RED
+#   -> Bersihkan dangling image
 #
-# Alur: push ke main → validasi flow → sync kode ke DEPLOY_DIR → build image
-#       → npm install (jika package.json berubah) → up -d → cek sehat.
+# Struktur direktori VM:
 #
-# Prasyarat (sekali saja, lihat README/chat):
-#   1. User runner anggota group docker: sudo usermod -aG docker $USER
-#   2. Runner terdaftar dengan label "bot-integrator":
-#        ./config.sh --url https://github.com/inotechno/bot-ai-telegram-node-red \
-#          --token <TOKEN> --labels "self-hosted,bot-integrator" --name vm-app-d1
-#      lalu sudo ./svc.sh install && sudo ./svc.sh start
-#   3. Layout di VM aplikasi:
-#        /home/achmad.fatoni/bot-integrator        → kode + .env (DEPLOY_DIR)
-#        /opt/bot-integrator                       → certs/ + flows (SECRETS_DIR)
-#      File ter-ignore disalin manual sekali dari mesin dev; kode lainnya
-#      disinkronkan otomatis oleh workflow ini.
+# /home/achmad.fatoni/bot-integrator/
+#   ├── .env
+#   └── kode aplikasi
 #
-# Catatan keamanan: repo harus tetap PRIVATE — self-hosted runner menjalankan
-# kode apapun yang di-push ke repo ini.
+# /opt/bot-integrator/
+#   ├── certs/
+#   │   ├── kaspersky-root-ca.crt
+#   │   └── kaspersky-chain-ca.crt
+#   └── node-red/
+#       └── data/
+#           ├── flows.json
+#           ├── flows_cred.json
+#           └── .config.runtime.json
+#
+# PENTING:
+# - Repository harus PRIVATE.
+# - File rahasia tidak boleh di-commit ke Git.
+# - Self-hosted runner hanya boleh menjalankan kode dari sumber tepercaya.
 
 name: deploy-app
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 concurrency:
@@ -37,94 +50,242 @@ permissions:
   contents: read
 
 env:
-  # Kode aplikasi
   DEPLOY_DIR: /home/achmad.fatoni/bot-integrator
-  # File rahasia: certs + flow
   SECRETS_DIR: /opt/bot-integrator
 
 jobs:
   deploy:
     runs-on: [self-hosted, bot-integrator]
     timeout-minutes: 30
+
     steps:
+      # =====================================================
+      # 1. CHECKOUT
+      # =====================================================
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validasi flow & struktur repo
-        run: >
-          docker run --rm -v "$GITHUB_WORKSPACE:/w" -w /w
-          node:20-alpine node scripts/ci-validate-flow.js
-
-      - name: Sinkron kode ke DEPLOY_DIR
+      # =====================================================
+      # 2. PREFLIGHT - VALIDASI FILE RAHASIA
+      # =====================================================
+      - name: Preflight — file rahasia sudah ada?
+        shell: bash
         run: |
-          # Tanpa --delete: file ter-ignore (.env, certs, flows.json, node_modules)
-          # di DEPLOY_DIR tidak boleh tersentuh.
-          if command -v rsync >/dev/null 2>&1; then
-            rsync -a --exclude '.git' "$GITHUB_WORKSPACE/" "$DEPLOY_DIR/"
-          else
-            tar -C "$GITHUB_WORKSPACE" --exclude=.git -cf - . | tar -C "$DEPLOY_DIR" -xf -
-          fi
-          echo "kode tersinkron ke $DEPLOY_DIR"
+          set -e
 
-      - name: Pasang certs & flow dari SECRETS_DIR
-        run: |
-          # Build butuh certs/ di context; Node-RED butuh flows di node-red/data.
-          # Cek dulu file rahasia (di-gitignore — harus disalin manual dari mesin dev).
+          echo "Memeriksa file rahasia..."
+
+          REQUIRED_FILES=(
+            "$DEPLOY_DIR/.env"
+            "$SECRETS_DIR/certs/kaspersky-root-ca.crt"
+            "$SECRETS_DIR/certs/kaspersky-chain-ca.crt"
+            "$SECRETS_DIR/node-red/data/flows.json"
+            "$SECRETS_DIR/node-red/data/flows_cred.json"
+            "$SECRETS_DIR/node-red/data/.config.runtime.json"
+          )
+
           miss=0
-          for f in "$DEPLOY_DIR/.env" \
-                   "$SECRETS_DIR/certs/kaspersky-root-ca.crt" \
-                   "$SECRETS_DIR/certs/kaspersky-chain-ca.crt" \
-                   "$SECRETS_DIR/flows.json" \
-                   "$SECRETS_DIR/flows_cred.json" \
-                   "$SECRETS_DIR/.config.runtime.json"; do
-            if [ ! -f "$f" ]; then
-              echo "::error::tidak ada: $f (file ini di-gitignore — salin sekali dari mesin dev)"
+
+          for f in "${REQUIRED_FILES[@]}"; do
+            if [ -f "$f" ]; then
+              echo "OK: $f"
+            else
+              echo "::error::File tidak ditemukan: $f"
               miss=1
             fi
           done
-          [ "$miss" -eq 0 ] || exit 1
-          mkdir -p "$DEPLOY_DIR/certs" "$DEPLOY_DIR/node-red/data"
-          cp -f "$SECRETS_DIR/certs/"*.crt "$DEPLOY_DIR/certs/"
-          cp -f "$SECRETS_DIR/flows.json" "$SECRETS_DIR/flows_cred.json" \
-                "$SECRETS_DIR/.config.runtime.json" "$DEPLOY_DIR/node-red/data/"
-          echo "certs & flow terpasang di $DEPLOY_DIR"
 
-      - name: Build image
-        run: cd "$DEPLOY_DIR" && docker compose -f docker-compose.app.yml build
-
-      - name: npm install (hanya jika package.json berubah)
-        run: |
-          cd "$DEPLOY_DIR"
-          HASH=$(sha256sum node-red/data/package.json | awk '{print $1}')
-          LAST=$(cat node-red/data/.npm-install.hash 2>/dev/null || echo none)
-          if [ "$HASH" != "$LAST" ]; then
-            echo "package.json berubah → npm install"
-            docker compose -f docker-compose.app.yml run --rm --no-deps \
-              --entrypoint npm nodered install --omit=dev --prefix /data
-            echo "$HASH" > node-red/data/.npm-install.hash
-          else
-            echo "package.json tidak berubah → skip npm install"
+          if [ "$miss" -ne 0 ]; then
+            echo "::error::Preflight gagal. Periksa file rahasia di VM."
+            exit 1
           fi
 
-      - name: Jalankan / update container
-        run: cd "$DEPLOY_DIR" && docker compose -f docker-compose.app.yml up -d
+          echo "Preflight berhasil."
 
-      - name: Verifikasi Node-RED sehat
+      # =====================================================
+      # 3. VALIDASI FLOW DAN STRUKTUR REPOSITORY
+      # =====================================================
+      - name: Validasi flow & struktur repo
+        shell: bash
         run: |
+          set -e
+
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/w" \
+            -w /w \
+            node:20-alpine \
+            node scripts/ci-validate-flow.js
+
+          echo "Validasi flow berhasil."
+
+      # =====================================================
+      # 4. SINKRONISASI KODE KE DEPLOY_DIR
+      # =====================================================
+      - name: Sinkron kode ke DEPLOY_DIR
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p "$DEPLOY_DIR"
+
+          if command -v rsync >/dev/null 2>&1; then
+            rsync -a \
+              --exclude='.git' \
+              "$GITHUB_WORKSPACE/" \
+              "$DEPLOY_DIR/"
+          else
+            tar -C "$GITHUB_WORKSPACE" \
+              --exclude=.git \
+              -cf - . | tar -C "$DEPLOY_DIR" -xf -
+          fi
+
+          echo "Kode berhasil disinkronkan ke $DEPLOY_DIR"
+
+      # =====================================================
+      # 5. PASANG CERTIFICATE DAN FLOW NODE-RED
+      # =====================================================
+      - name: Pasang certs & flow dari SECRETS_DIR
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p \
+            "$DEPLOY_DIR/certs" \
+            "$DEPLOY_DIR/node-red/data"
+
+          # Salin certificate
+          cp -f \
+            "$SECRETS_DIR/certs/kaspersky-root-ca.crt" \
+            "$DEPLOY_DIR/certs/"
+
+          cp -f \
+            "$SECRETS_DIR/certs/kaspersky-chain-ca.crt" \
+            "$DEPLOY_DIR/certs/"
+
+          # Salin konfigurasi flow Node-RED
+          cp -f \
+            "$SECRETS_DIR/node-red/data/flows.json" \
+            "$SECRETS_DIR/node-red/data/flows_cred.json" \
+            "$SECRETS_DIR/node-red/data/.config.runtime.json" \
+            "$DEPLOY_DIR/node-red/data/"
+
+          echo "Certificate dan flow berhasil dipasang."
+
+      # =====================================================
+      # 6. BUILD DOCKER IMAGE
+      # =====================================================
+      - name: Build image
+        shell: bash
+        run: |
+          set -e
+
+          cd "$DEPLOY_DIR"
+
+          docker compose \
+            -f docker-compose.app.yml \
+            build
+
+          echo "Docker image berhasil dibangun."
+
+      # =====================================================
+      # 7. NPM INSTALL JIKA PACKAGE.JSON BERUBAH
+      # =====================================================
+      - name: npm install (hanya jika package.json berubah)
+        shell: bash
+        run: |
+          set -e
+
+          cd "$DEPLOY_DIR"
+
+          PACKAGE_FILE="node-red/data/package.json"
+          HASH_FILE="node-red/data/.npm-install.hash"
+
+          if [ ! -f "$PACKAGE_FILE" ]; then
+            echo "package.json tidak ditemukan. Melewati npm install."
+            exit 0
+          fi
+
+          HASH=$(sha256sum "$PACKAGE_FILE" | awk '{print $1}')
+          LAST=$(cat "$HASH_FILE" 2>/dev/null || echo none)
+
+          if [ "$HASH" != "$LAST" ]; then
+            echo "package.json berubah. Menjalankan npm install..."
+
+            docker compose \
+              -f docker-compose.app.yml \
+              run --rm \
+              --no-deps \
+              --entrypoint npm \
+              nodered \
+              install --omit=dev --prefix /data
+
+            echo "$HASH" > "$HASH_FILE"
+
+            echo "npm install berhasil."
+          else
+            echo "package.json tidak berubah. Skip npm install."
+          fi
+
+      # =====================================================
+      # 8. JALANKAN / UPDATE CONTAINER
+      # =====================================================
+      - name: Jalankan / update container
+        shell: bash
+        run: |
+          set -e
+
+          cd "$DEPLOY_DIR"
+
+          docker compose \
+            -f docker-compose.app.yml \
+            up -d
+
+          echo "Container berhasil dijalankan."
+
+      # =====================================================
+      # 9. VERIFIKASI NODE-RED
+      # =====================================================
+      - name: Verifikasi Node-RED sehat
+        shell: bash
+        run: |
+          set -e
+
+          CONTAINER_NAME="ai-integrator-nodered"
+
+          echo "Menunggu Node-RED siap..."
+
           for i in $(seq 1 60); do
-            code=$(docker exec ai-integrator-nodered \
-              curl -s -o /dev/null -w '%{http_code}' http://localhost:1880/ 2>/dev/null || true)
+            code=$(docker exec "$CONTAINER_NAME" \
+              curl -s \
+              -o /dev/null \
+              -w '%{http_code}' \
+              http://localhost:1880/ 2>/dev/null || true)
+
             if [ "$code" = "200" ]; then
-              echo "Node-RED sehat (HTTP 200) setelah $((i*2)) detik"
-              docker logs --tail 20 ai-integrator-nodered
+              echo "Node-RED sehat (HTTP 200)."
+              echo "Waktu startup: $((i * 2)) detik."
+
+              docker logs --tail 20 "$CONTAINER_NAME"
+
               exit 0
             fi
+
             sleep 2
           done
-          echo "::error::Node-RED tidak merespons dalam 120 detik"
-          docker logs --tail 100 ai-integrator-nodered || true
+
+          echo "::error::Node-RED tidak merespons dalam 120 detik."
+
+          docker logs --tail 100 "$CONTAINER_NAME" || true
+
           exit 1
 
+      # =====================================================
+      # 10. CLEANUP IMAGE LAMA
+      # =====================================================
       - name: Bersihkan image lama (dangling)
         if: always()
-        run: docker image prune -f || true
+        shell: bash
+        run: |
+          docker image prune -f || true
+
+          echo "Cleanup selesai."
