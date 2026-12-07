@@ -1,0 +1,116 @@
+# Deploy otomatis ke VM APLIKASI memakai SELF-HOSTED RUNNER.
+#
+# Runner dipasang DI VM APLIKASI sendiri → build & jalan di mesin yang sama,
+# jadi TIDAK perlu GHCR, TIDAK perlu docker login, TIDAK perlu repo secret
+# (certs/.env/flows sudah ada di mesin itu).
+#
+# Alur: push ke main → validasi flow → sync kode ke DEPLOY_DIR → build image
+#       → npm install (jika package.json berubah) → up -d → cek sehat.
+#
+# Prasyarat (sekali saja, lihat README/chat):
+#   1. User runner anggota group docker: sudo usermod -aG docker $USER
+#   2. Runner terdaftar dengan label "ai-integrator":
+#        ./config.sh --url https://github.com/inotechno/bot-ai-telegram-node-red \
+#          --token <TOKEN> --labels "self-hosted,linux,ai-integrator"
+#      lalu sudo ./svc.sh install && sudo ./svc.sh start
+#   3. DEPLOY_DIR berisi file ter-ignore yang disalin manual dari mesin dev:
+#      .env, certs/*.crt, node-red/data/flows.json, node-red/data/flows_cred.json
+#      (kode lainnya disinkronkan otomatis oleh workflow ini)
+#
+# Catatan keamanan: repo harus tetap PRIVATE — self-hosted runner menjalankan
+# kode apapun yang di-push ke repo ini.
+
+name: deploy-app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-app
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # SESUAIKAN — direktori kerja deploy di VM aplikasi.
+  DEPLOY_DIR: /home/achmad.fatoni/ai-integrator
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, ai-integrator]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Preflight — file rahasia sudah ada di DEPLOY_DIR?
+        run: |
+          miss=0
+          for f in .env certs/kaspersky-root-ca.crt certs/kaspersky-chain-ca.crt \
+                   node-red/data/flows.json node-red/data/flows_cred.json; do
+            if [ ! -f "$DEPLOY_DIR/$f" ]; then
+              echo "::error::tidak ada: $DEPLOY_DIR/$f (file ini di-gitignore — salin sekali dari mesin dev)"
+              miss=1
+            fi
+          done
+          if [ "$miss" -eq 0 ]; then echo "Preflight OK"; fi
+          exit $miss
+
+      - name: Validasi flow & struktur repo
+        run: >
+          docker run --rm -v "$GITHUB_WORKSPACE:/w" -w /w
+          node:20-alpine node scripts/ci-validate-flow.js
+
+      - name: Sinkron kode ke DEPLOY_DIR
+        run: |
+          # Tanpa --delete: file ter-ignore (.env, certs, flows.json, node_modules)
+          # di DEPLOY_DIR tidak boleh tersentuh.
+          if command -v rsync >/dev/null 2>&1; then
+            rsync -a --exclude '.git' "$GITHUB_WORKSPACE/" "$DEPLOY_DIR/"
+          else
+            tar -C "$GITHUB_WORKSPACE" --exclude=.git -cf - . | tar -C "$DEPLOY_DIR" -xf -
+          fi
+          echo "kode tersinkron ke $DEPLOY_DIR"
+
+      - name: Build image
+        run: cd "$DEPLOY_DIR" && docker compose -f docker-compose.app.yml build
+
+      - name: npm install (hanya jika package.json berubah)
+        run: |
+          cd "$DEPLOY_DIR"
+          HASH=$(sha256sum node-red/data/package.json | awk '{print $1}')
+          LAST=$(cat node-red/data/.npm-install.hash 2>/dev/null || echo none)
+          if [ "$HASH" != "$LAST" ]; then
+            echo "package.json berubah → npm install"
+            docker compose -f docker-compose.app.yml run --rm --no-deps \
+              --entrypoint npm nodered install --omit=dev --prefix /data
+            echo "$HASH" > node-red/data/.npm-install.hash
+          else
+            echo "package.json tidak berubah → skip npm install"
+          fi
+
+      - name: Jalankan / update container
+        run: cd "$DEPLOY_DIR" && docker compose -f docker-compose.app.yml up -d
+
+      - name: Verifikasi Node-RED sehat
+        run: |
+          for i in $(seq 1 60); do
+            code=$(docker exec ai-integrator-nodered \
+              curl -s -o /dev/null -w '%{http_code}' http://localhost:1880/ 2>/dev/null || true)
+            if [ "$code" = "200" ]; then
+              echo "Node-RED sehat (HTTP 200) setelah $((i*2)) detik"
+              docker logs --tail 20 ai-integrator-nodered
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Node-RED tidak merespons dalam 120 detik"
+          docker logs --tail 100 ai-integrator-nodered || true
+          exit 1
+
+      - name: Bersihkan image lama (dangling)
+        if: always()
+        run: docker image prune -f || true
