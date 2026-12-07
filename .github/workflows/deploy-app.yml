@@ -15,7 +15,7 @@
 #      lalu sudo ./svc.sh install && sudo ./svc.sh start
 #   3. Layout di VM aplikasi:
 #        /home/achmad.fatoni/ai-integrator        → kode + .env (DEPLOY_DIR)
-#        /opt/ai-integrator                       → certs/ + flows (SECRETS_DIR)
+#        /home/achmad.fatoni/opt/bot-integrator   → certs/ + flows (SECRETS_DIR)
 #      File ter-ignore disalin manual sekali dari mesin dev; kode lainnya
 #      disinkronkan otomatis oleh workflow ini.
 #
@@ -39,8 +39,8 @@ permissions:
 env:
   # Kode aplikasi (di home user runner)
   DEPLOY_DIR: /home/achmad.fatoni/ai-integrator
-  # File rahasia: certs + flow (di /opt)
-  SECRETS_DIR: /opt/ai-integrator
+  # File rahasia: certs + flow
+  SECRETS_DIR: /home/achmad.fatoni/opt/bot-integrator
 
 jobs:
   deploy:
