@@ -4,17 +4,22 @@
 # jadi service postgres TIDAK ada di file ini. Isi PGHOST di .env dengan
 # IP/hostname VM database dan PGPORT dengan port yang dipublish di sana.
 #
-# Pakai:
-#   docker compose -f docker-compose.app.yml build
+# Deploy via GitHub Actions (build-image.yml) → image tersedia di GHCR.
+# Pakai di VM aplikasi:
+#   docker login ghcr.io            # sekali saja, pakai PAT scope read:packages
+#   docker compose -f docker-compose.app.yml pull
 #   docker compose -f docker-compose.app.yml run --rm --no-deps --entrypoint npm nodered install --omit=dev --prefix /data
 #   docker compose -f docker-compose.app.yml up -d
 #   docker compose -f docker-compose.app.yml logs -f
+#
+# Build lokal (tanpa CI) juga bisa: docker compose -f docker-compose.app.yml build
 #
 # Catatan: docker-compose.yml (2 service) tetap dipakai untuk development
 # lokal — file ini hanya untuk deployment VM aplikasi.
 
 services:
   nodered:
+    image: ghcr.io/inotechno/bot-ai-telegram-node-red:latest
     build:
       context: .
       dockerfile: Dockerfile
