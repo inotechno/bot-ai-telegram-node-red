@@ -1,38 +1,33 @@
-# Deploy otomatis ke VM aplikasi menggunakan SELF-HOSTED RUNNER.
+# ============================================================
+# BOT INTEGRATOR - AUTOMATED DEPLOYMENT
+# GitHub Actions Self-Hosted Runner
+# ============================================================
 #
-# Alur:
-# Push ke main
-#   -> Checkout
-#   -> Preflight file rahasia
-#   -> Validasi flow & struktur repository
-#   -> Sinkronisasi kode ke DEPLOY_DIR
-#   -> Salin certificate dan flow dari SECRETS_DIR
-#   -> Build Docker image
-#   -> npm install jika package.json berubah
-#   -> Jalankan / update container
-#   -> Verifikasi Node-RED
-#   -> Bersihkan dangling image
-#
-# Struktur direktori VM:
-#
-# /home/achmad.fatoni/bot-integrator/
+# DEPLOY_DIR:
+# /home/achmad.fatoni/bot-integrator
 #   ├── .env
-#   └── kode aplikasi
+#   ├── kode aplikasi
+#   ├── certs/
+#   └── node-red/data/
 #
-# /opt/bot-integrator/
+# SECRETS_DIR:
+# /opt/bot-integrator
 #   ├── certs/
 #   │   ├── kaspersky-root-ca.crt
 #   │   └── kaspersky-chain-ca.crt
-#   └── node-red/
-#       └── data/
-#           ├── flows.json
-#           ├── flows_cred.json
-#           └── .config.runtime.json
+#   └── node-red/data/
+#       ├── flows.json
+#       ├── flows_cred.json
+#       └── .config.runtime.json
 #
-# PENTING:
-# - Repository harus PRIVATE.
-# - File rahasia tidak boleh di-commit ke Git.
-# - Self-hosted runner hanya boleh menjalankan kode dari sumber tepercaya.
+# Node-RED container:
+# UID=1000
+# GID=1000
+#
+# Runner:
+# User=achmad.fatoni
+#
+# ============================================================
 
 name: deploy-app
 
@@ -59,16 +54,17 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      # =====================================================
+
+      # ======================================================
       # 1. CHECKOUT
-      # =====================================================
+      # ======================================================
       - name: Checkout
         uses: actions/checkout@v4
 
-      # =====================================================
-      # 2. PREFLIGHT - VALIDASI FILE RAHASIA
-      # =====================================================
-      - name: Preflight — file rahasia sudah ada?
+      # ======================================================
+      # 2. PREFLIGHT
+      # ======================================================
+      - name: Preflight — validasi file rahasia
         shell: bash
         run: |
           set -e
@@ -84,28 +80,21 @@ jobs:
             "$SECRETS_DIR/node-red/data/.config.runtime.json"
           )
 
-          miss=0
-
           for f in "${REQUIRED_FILES[@]}"; do
-            if [ -f "$f" ]; then
-              echo "OK: $f"
-            else
+            if [ ! -f "$f" ]; then
               echo "::error::File tidak ditemukan: $f"
-              miss=1
+              exit 1
             fi
-          done
 
-          if [ "$miss" -ne 0 ]; then
-            echo "::error::Preflight gagal. Periksa file rahasia di VM."
-            exit 1
-          fi
+            echo "OK: $f"
+          done
 
           echo "Preflight berhasil."
 
-      # =====================================================
-      # 3. VALIDASI FLOW DAN STRUKTUR REPOSITORY
-      # =====================================================
-      - name: Validasi flow & struktur repo
+      # ======================================================
+      # 3. VALIDASI FLOW
+      # ======================================================
+      - name: Validasi flow & struktur repository
         shell: bash
         run: |
           set -e
@@ -118,9 +107,27 @@ jobs:
 
           echo "Validasi flow berhasil."
 
-      # =====================================================
-      # 4. SINKRONISASI KODE KE DEPLOY_DIR
-      # =====================================================
+      # ======================================================
+      # 4. PERSIAPAN PERMISSION DATA DIRECTORY
+      # ======================================================
+      - name: Persiapan permission sebelum sinkronisasi
+        shell: bash
+        run: |
+          set -e
+
+          DATA_DIR="$DEPLOY_DIR/node-red/data"
+
+          mkdir -p "$DATA_DIR"
+
+          # Berikan akses tulis sementara kepada runner.
+          # Dibutuhkan agar rsync dapat memperbarui kode.
+          sudo chown -R "$(id -u):$(id -g)" "$DATA_DIR"
+
+          echo "Permission sementara untuk runner berhasil."
+
+      # ======================================================
+      # 5. SINKRONISASI KODE
+      # ======================================================
       - name: Sinkron kode ke DEPLOY_DIR
         shell: bash
         run: |
@@ -131,29 +138,34 @@ jobs:
           if command -v rsync >/dev/null 2>&1; then
             rsync -a \
               --exclude='.git' \
+              --exclude='.env' \
+              --exclude='node-red/data/node_modules/' \
+              --exclude='node-red/data/.npm-install.hash' \
               "$GITHUB_WORKSPACE/" \
               "$DEPLOY_DIR/"
           else
             tar -C "$GITHUB_WORKSPACE" \
               --exclude=.git \
+              --exclude=node-red/data/node_modules \
+              --exclude=node-red/data/.npm-install.hash \
               -cf - . | tar -C "$DEPLOY_DIR" -xf -
           fi
 
-          echo "Kode berhasil disinkronkan ke $DEPLOY_DIR"
+          echo "Kode berhasil disinkronkan."
 
-      # =====================================================
-      # 5. PASANG CERTIFICATE DAN FLOW NODE-RED
-      # =====================================================
+      # ======================================================
+      # 6. PASANG CERTIFICATE DAN FLOW
+      # ======================================================
       - name: Pasang certs & flow dari SECRETS_DIR
         shell: bash
         run: |
           set -e
 
-          mkdir -p \
-            "$DEPLOY_DIR/certs" \
-            "$DEPLOY_DIR/node-red/data"
+          DATA_DIR="$DEPLOY_DIR/node-red/data"
 
-          # Salin certificate
+          mkdir -p "$DEPLOY_DIR/certs" "$DATA_DIR"
+
+          # Certificate
           cp -f \
             "$SECRETS_DIR/certs/kaspersky-root-ca.crt" \
             "$DEPLOY_DIR/certs/"
@@ -162,35 +174,44 @@ jobs:
             "$SECRETS_DIR/certs/kaspersky-chain-ca.crt" \
             "$DEPLOY_DIR/certs/"
 
-          # Salin konfigurasi flow Node-RED
+          # Flow Node-RED
           cp -f \
             "$SECRETS_DIR/node-red/data/flows.json" \
             "$SECRETS_DIR/node-red/data/flows_cred.json" \
             "$SECRETS_DIR/node-red/data/.config.runtime.json" \
-            "$DEPLOY_DIR/node-red/data/"
+            "$DATA_DIR/"
 
           echo "Certificate dan flow berhasil dipasang."
 
-            - name: Set permission Node-RED data
+      # ======================================================
+      # 7. PERMISSION NODE-RED
+      # ======================================================
+      - name: Set permission Node-RED data
         shell: bash
         run: |
           set -e
 
           DATA_DIR="$DEPLOY_DIR/node-red/data"
 
-          # UID/GID user node-red di container
+          # Node-RED menggunakan UID/GID 1000.
           sudo chown -R 1000:1000 "$DATA_DIR"
 
-          # File credential hanya dapat dibaca/ditulis owner
+          # Permission file konfigurasi.
           sudo chmod 600 "$DATA_DIR/flows_cred.json"
           sudo chmod 600 "$DATA_DIR/.config.runtime.json"
 
-          echo "Permission Node-RED data berhasil disesuaikan."
-          
-      # =====================================================
-      # 6. BUILD DOCKER IMAGE
-      # =====================================================
-      - name: Build image
+          # File flow dapat dibaca dan ditulis oleh owner.
+          sudo chmod 644 "$DATA_DIR/flows.json"
+
+          # Pastikan direktori dapat ditulis oleh Node-RED.
+          sudo chmod 755 "$DATA_DIR"
+
+          echo "Permission Node-RED berhasil disesuaikan."
+
+      # ======================================================
+      # 8. BUILD IMAGE
+      # ======================================================
+      - name: Build Docker image
         shell: bash
         run: |
           set -e
@@ -203,10 +224,10 @@ jobs:
 
           echo "Docker image berhasil dibangun."
 
-      # =====================================================
-      # 7. NPM INSTALL JIKA PACKAGE.JSON BERUBAH
-      # =====================================================
-      - name: npm install (hanya jika package.json berubah)
+      # ======================================================
+      # 9. NPM INSTALL
+      # ======================================================
+      - name: npm install jika package.json berubah
         shell: bash
         run: |
           set -e
@@ -214,10 +235,12 @@ jobs:
           cd "$DEPLOY_DIR"
 
           PACKAGE_FILE="node-red/data/package.json"
-          HASH_FILE="node-red/data/.npm-install.hash"
+
+          # Hash disimpan di DEPLOY_DIR, bukan di /data.
+          HASH_FILE="$DEPLOY_DIR/.npm-install.hash"
 
           if [ ! -f "$PACKAGE_FILE" ]; then
-            echo "package.json tidak ditemukan. Melewati npm install."
+            echo "package.json tidak ditemukan. Skip npm install."
             exit 0
           fi
 
@@ -225,6 +248,7 @@ jobs:
           LAST=$(cat "$HASH_FILE" 2>/dev/null || echo none)
 
           if [ "$HASH" != "$LAST" ]; then
+
             echo "package.json berubah. Menjalankan npm install..."
 
             docker compose \
@@ -238,13 +262,16 @@ jobs:
             echo "$HASH" > "$HASH_FILE"
 
             echo "npm install berhasil."
+
           else
+
             echo "package.json tidak berubah. Skip npm install."
+
           fi
 
-      # =====================================================
-      # 8. JALANKAN / UPDATE CONTAINER
-      # =====================================================
+      # ======================================================
+      # 10. START / UPDATE CONTAINER
+      # ======================================================
       - name: Jalankan / update container
         shell: bash
         run: |
@@ -258,9 +285,9 @@ jobs:
 
           echo "Container berhasil dijalankan."
 
-      # =====================================================
-      # 9. VERIFIKASI NODE-RED
-      # =====================================================
+      # ======================================================
+      # 11. HEALTH CHECK
+      # ======================================================
       - name: Verifikasi Node-RED sehat
         shell: bash
         run: |
@@ -271,6 +298,7 @@ jobs:
           echo "Menunggu Node-RED siap..."
 
           for i in $(seq 1 60); do
+
             code=$(docker exec "$CONTAINER_NAME" \
               curl -s \
               -o /dev/null \
@@ -278,6 +306,7 @@ jobs:
               http://localhost:1880/ 2>/dev/null || true)
 
             if [ "$code" = "200" ]; then
+
               echo "Node-RED sehat (HTTP 200)."
               echo "Waktu startup: $((i * 2)) detik."
 
@@ -295,10 +324,10 @@ jobs:
 
           exit 1
 
-      # =====================================================
-      # 10. CLEANUP IMAGE LAMA
-      # =====================================================
-      - name: Bersihkan image lama (dangling)
+      # ======================================================
+      # 12. CLEANUP
+      # ======================================================
+      - name: Bersihkan dangling image
         if: always()
         shell: bash
         run: |
