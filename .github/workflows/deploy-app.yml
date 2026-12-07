@@ -13,10 +13,11 @@
 #        ./config.sh --url https://github.com/inotechno/bot-ai-telegram-node-red \
 #          --token <TOKEN> --labels "self-hosted,linux,ai-integrator"
 #      lalu sudo ./svc.sh install && sudo ./svc.sh start
-#   3. DEPLOY_DIR berisi file ter-ignore yang disalin manual dari mesin dev:
-#      .env, certs/*.crt, node-red/data/flows.json, node-red/data/flows_cred.json,
-#      node-red/data/.config.runtime.json (credentialSecret)
-#      (kode lainnya disinkronkan otomatis oleh workflow ini)
+#   3. Layout di VM aplikasi:
+#        /home/achmad.fatoni/ai-integrator        → kode + .env (DEPLOY_DIR)
+#        /opt/ai-integrator                       → certs/ + flows (SECRETS_DIR)
+#      File ter-ignore disalin manual sekali dari mesin dev; kode lainnya
+#      disinkronkan otomatis oleh workflow ini.
 #
 # Catatan keamanan: repo harus tetap PRIVATE — self-hosted runner menjalankan
 # kode apapun yang di-push ke repo ini.
@@ -36,8 +37,10 @@ permissions:
   contents: read
 
 env:
-  # SESUAIKAN — direktori kerja deploy di VM aplikasi.
+  # Kode aplikasi (di home user runner)
   DEPLOY_DIR: /home/achmad.fatoni/ai-integrator
+  # File rahasia: certs + flow (di /opt)
+  SECRETS_DIR: /opt/ai-integrator
 
 jobs:
   deploy:
@@ -47,14 +50,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Preflight — file rahasia sudah ada di DEPLOY_DIR?
+      - name: Preflight — file rahasia sudah ada?
         run: |
           miss=0
-          for f in .env certs/kaspersky-root-ca.crt certs/kaspersky-chain-ca.crt \
-                   node-red/data/flows.json node-red/data/flows_cred.json \
-                   node-red/data/.config.runtime.json; do
-            if [ ! -f "$DEPLOY_DIR/$f" ]; then
-              echo "::error::tidak ada: $DEPLOY_DIR/$f (file ini di-gitignore — salin sekali dari mesin dev)"
+          for f in "$DEPLOY_DIR/.env" \
+                   "$SECRETS_DIR/certs/kaspersky-root-ca.crt" \
+                   "$SECRETS_DIR/certs/kaspersky-chain-ca.crt" \
+                   "$SECRETS_DIR/flows.json" \
+                   "$SECRETS_DIR/flows_cred.json" \
+                   "$SECRETS_DIR/.config.runtime.json"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::tidak ada: $f (file ini di-gitignore — salin sekali dari mesin dev)"
               miss=1
             fi
           done
@@ -76,6 +82,15 @@ jobs:
             tar -C "$GITHUB_WORKSPACE" --exclude=.git -cf - . | tar -C "$DEPLOY_DIR" -xf -
           fi
           echo "kode tersinkron ke $DEPLOY_DIR"
+
+      - name: Pasang certs & flow dari SECRETS_DIR
+        run: |
+          # Build butuh certs/ di context; Node-RED butuh flows di node-red/data.
+          mkdir -p "$DEPLOY_DIR/certs" "$DEPLOY_DIR/node-red/data"
+          cp -f "$SECRETS_DIR/certs/"*.crt "$DEPLOY_DIR/certs/"
+          cp -f "$SECRETS_DIR/flows.json" "$SECRETS_DIR/flows_cred.json" \
+                "$SECRETS_DIR/.config.runtime.json" "$DEPLOY_DIR/node-red/data/"
+          echo "certs & flow terpasang di $DEPLOY_DIR"
 
       - name: Build image
         run: cd "$DEPLOY_DIR" && docker compose -f docker-compose.app.yml build
