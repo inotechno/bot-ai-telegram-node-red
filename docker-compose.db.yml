@@ -1,0 +1,41 @@
+# docker-compose.db.yml — untuk VM DATABASE (Postgres saja).
+#
+# Container ini TERPISAH dari project lain (self-service-integration) supaya:
+#   - backup/upgrade/restart project lain tidak menyentuh database bot
+#   - volume, user, dan password database bot dikelola sendiri
+#   - port bisa dipublish tanpa mengubah compose project lain
+#
+# Pakai (di VM database):
+#   sudo docker compose -f docker-compose.db.yml up -d
+#   sudo docker compose -f docker-compose.db.yml ps
+#
+# Schema db/001_schema.sql hanya dijalankan otomatis saat volume BARU
+# (first init). Kalau volume sudah ada, load manual:
+#   sudo docker exec -i ai-integrator-postgres psql -U ai_integrator -d ai_integrator < db/001_schema.sql
+#
+# Catatan keamanan: port di bawah default-nya 0.0.0.0. Di jaringan kantor
+# sebaiknya ganti ke "127.0.0.1:${PGPORT_HOST:-5434}:5432" lalu akses via
+# SSH tunnel, atau firewall hanya mengizinkan IP VM aplikasi.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ai-integrator-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-ai_integrator}
+      POSTGRES_USER: ${PGUSER:-ai_integrator}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-change-me}
+    ports:
+      - "${PGPORT_HOST:-5434}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-ai_integrator} -d ${PGDATABASE:-ai_integrator}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  postgres_data:
