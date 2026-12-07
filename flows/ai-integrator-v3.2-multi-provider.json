@@ -223,7 +223,7 @@
     "type": "function",
     "z": "ai_integrator_v31",
     "name": "Route Command / Chat",
-    "func": "const t=String(msg.text||'');\nconst m=t.match(/^\\/(\\w+)(?:@\\w+)?(?:\\s+([\\s\\S]+))?$/);\nmsg.command=m?m[1].toLowerCase():'';\nmsg.commandArgs=(m?.[2]||'').trim();\nif(msg.isCommand) return [msg,null,null];\nreturn [null,msg,msg];",
+    "func": "const t=String(msg.text||'');\nconst m=t.match(/^\\/(\\w+)(?:@\\w+)?(?:\\s+([\\s\\S]+))?$/);\nmsg.command=m?m[1].toLowerCase():'';\nmsg.commandArgs=(m?.[2]||'').trim();\nif(msg.isCommand) return [msg,null,null];\n// Mention @bot tanpa slash → perlakukan sebagai /ask\nconst ents=msg.originalMessage?.entities||[];\nconst hasMention=ents.some(e=>e.type==='mention'||e.type==='text_mention')||/^@\\w+/.test(t);\nif(hasMention){\n  const cleaned=t.replace(/@\\w+/g,'').trim();\n  if(cleaned){\n    msg.command='ask';\n    msg.commandArgs=cleaned;\n    return [msg,null,null];\n  }\n}\nreturn [null,msg,msg];",
     "outputs": 3,
     "timeout": "",
     "noerr": 0,
