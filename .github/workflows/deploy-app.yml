@@ -14,7 +14,8 @@
 #          --token <TOKEN> --labels "self-hosted,linux,ai-integrator"
 #      lalu sudo ./svc.sh install && sudo ./svc.sh start
 #   3. DEPLOY_DIR berisi file ter-ignore yang disalin manual dari mesin dev:
-#      .env, certs/*.crt, node-red/data/flows.json, node-red/data/flows_cred.json
+#      .env, certs/*.crt, node-red/data/flows.json, node-red/data/flows_cred.json,
+#      node-red/data/.config.runtime.json (credentialSecret)
 #      (kode lainnya disinkronkan otomatis oleh workflow ini)
 #
 # Catatan keamanan: repo harus tetap PRIVATE — self-hosted runner menjalankan
@@ -50,7 +51,8 @@ jobs:
         run: |
           miss=0
           for f in .env certs/kaspersky-root-ca.crt certs/kaspersky-chain-ca.crt \
-                   node-red/data/flows.json node-red/data/flows_cred.json; do
+                   node-red/data/flows.json node-red/data/flows_cred.json \
+                   node-red/data/.config.runtime.json; do
             if [ ! -f "$DEPLOY_DIR/$f" ]; then
               echo "::error::tidak ada: $DEPLOY_DIR/$f (file ini di-gitignore — salin sekali dari mesin dev)"
               miss=1
