@@ -9,9 +9,9 @@
 #
 # Prasyarat (sekali saja, lihat README/chat):
 #   1. User runner anggota group docker: sudo usermod -aG docker $USER
-#   2. Runner terdaftar dengan label "ai-integrator":
+#   2. Runner terdaftar dengan label "bot-integrator":
 #        ./config.sh --url https://github.com/inotechno/bot-ai-telegram-node-red \
-#          --token <TOKEN> --labels "self-hosted,linux,ai-integrator"
+#          --token <TOKEN> --labels "self-hosted,bot-integrator" --name vm-app-d1
 #      lalu sudo ./svc.sh install && sudo ./svc.sh start
 #   3. Layout di VM aplikasi:
 #        /home/achmad.fatoni/bot-integrator        → kode + .env (DEPLOY_DIR)
@@ -44,7 +44,7 @@ env:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, ai-integrator]
+    runs-on: [self-hosted, bot-integrator]
     timeout-minutes: 30
     steps:
       - name: Checkout
