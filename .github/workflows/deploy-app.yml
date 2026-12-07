@@ -171,6 +171,22 @@ jobs:
 
           echo "Certificate dan flow berhasil dipasang."
 
+            - name: Set permission Node-RED data
+        shell: bash
+        run: |
+          set -e
+
+          DATA_DIR="$DEPLOY_DIR/node-red/data"
+
+          # UID/GID user node-red di container
+          sudo chown -R 1000:1000 "$DATA_DIR"
+
+          # File credential hanya dapat dibaca/ditulis owner
+          sudo chmod 600 "$DATA_DIR/flows_cred.json"
+          sudo chmod 600 "$DATA_DIR/.config.runtime.json"
+
+          echo "Permission Node-RED data berhasil disesuaikan."
+          
       # =====================================================
       # 6. BUILD DOCKER IMAGE
       # =====================================================
